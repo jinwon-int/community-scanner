@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""X/Twitter API v2 client for community scanner.
+"""X/Twitter collector entry point for community scanner.
 
-Uses Bearer Token from TWITTER_BEARER_TOKEN env var or X_BEARER_TOKEN env var.
+Backend is chosen by ``X_BACKEND``:
+  adb (default)  logged-in Chrome on an Android device via ADB + DevTools
+                 (``x_adb_fetch.py``) — no paid API token needed.
+  api            X API v2 with a Bearer Token from TWITTER_BEARER_TOKEN or
+                 X_BEARER_TOKEN (this module).
 Supports: search, user timeline, conversation, tweet lookup.
 """
 
@@ -284,7 +288,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+X_BACKEND = os.environ.get("X_BACKEND", "adb").strip().lower() or "adb"
+
+
+def _adb_main(argv: List[str]) -> int:
+    """Delegate to the sibling x_adb_fetch.py (same CLI and output contract)."""
+    import importlib.util
+    path = Path(__file__).resolve().with_name("x_adb_fetch.py")
+    spec = importlib.util.spec_from_file_location("x_adb_fetch", path)
+    if spec is None or spec.loader is None or not path.exists():
+        print(json.dumps({"error": "x_adb_fetch.py not found next to x_fetch.py"}, ensure_ascii=False))
+        return 1
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main(argv)
+
+
 def main() -> int:
+    if X_BACKEND != "api":
+        return _adb_main(sys.argv[1:])
     parser = build_parser()
     args = parser.parse_args()
     

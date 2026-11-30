@@ -547,9 +547,18 @@ def collect_searxng(query: str, limit: int, categories: Optional[str] = None, ti
 
 
 def collect_x(query: str, limit: int) -> List[Dict[str, Any]]:
-    """Collect from X/Twitter via API v2 Bearer Token."""
+    """Collect from X/Twitter via x_fetch.py (ADB backend by default, X API v2 when X_BACKEND=api)."""
     items: List[Dict[str, Any]] = []
-    if _is_generic_hot_query(query):
+    backend = os.environ.get("X_BACKEND", "adb").strip().lower() or "adb"
+    if _is_generic_hot_query(query) and backend != "api":
+        # No API timeline feed on the ADB backend: use X's own "top" search for popular recent posts.
+        query = os.environ.get("X_HOT_QUERY", "min_faves:1000 -filter:replies")
+        x_items = run_json(["python3", str(SCRIPTS / "x_fetch.py"), "search", query, "--top", "--limit", str(limit)])
+        for row in (x_items.get("items", []) if isinstance(x_items, dict) else []):
+            if row.get("error"):
+                continue
+            items.append(_x_row_to_item(row))
+    elif _is_generic_hot_query(query):
         # For hot/trending, fetch from breaking news and tech accounts
         news_items = run_json(["python3", str(SCRIPTS / "news_feeds.py"), "--sources", "x", "--limit", str(limit), "--hours", "12"])
         news_items_parsed = news_items.get("items", []) if isinstance(news_items, dict) else []
@@ -572,18 +581,26 @@ def collect_x(query: str, limit: int) -> List[Dict[str, Any]]:
         for row in x_parsed:
             if row.get("error"):
                 continue
-            items.append(to_item(
-                "x", "tweet",
-                excerpt(row.get("text", ""), 100),
-                row.get("url", ""),
-                author=row.get("username") or row.get("author"),
-                published=row.get("created_at"),
-                summary=row.get("text"),
-                score=row.get("likes"),
-                comments=row.get("replies"),
-                extra={"retweets": row.get("retweets")},
-            ))
+            items.append(_x_row_to_item(row))
     return items
+
+
+def _x_row_to_item(row: Dict[str, Any]) -> Dict[str, Any]:
+    extra = {"retweets": row.get("retweets")}
+    for key in ("impressions", "bookmarks", "backend"):
+        if row.get(key) is not None:
+            extra[key] = row.get(key)
+    return to_item(
+        "x", "tweet",
+        excerpt(row.get("text", ""), 100),
+        row.get("url", ""),
+        author=row.get("username") or row.get("author"),
+        published=row.get("created_at"),
+        summary=row.get("text"),
+        score=row.get("likes"),
+        comments=row.get("replies"),
+        extra=extra,
+    )
 
 
 def collect_newsfeeds(query: str, limit: int, feeds: Optional[List[str]] = None, include_x: bool = False, include_reuters: bool = True) -> List[Dict[str, Any]]:

@@ -11,7 +11,7 @@ Multi-source community signal aggregator for OpenClaw agents.
 | GitHub | `github_fetch.py` | GitHub API |
 | Hacker News | `hn_fetch.py` | HN Firebase API |
 | YouTube | `youtube_fetch.py` | YouTube Data API v3 |
-| X/Twitter | `x_fetch.py` | X API v2 (Bearer Token) |
+| X/Twitter | `x_fetch.py` → `x_adb_fetch.py` | Logged-in Chrome on an Android device via ADB + DevTools (default); X API v2 with `X_BACKEND=api` |
 | SearXNG | inline in aggregator | SearXNG JSON API |
 | News Feeds | `news_feeds.py` | RSS + SearXNG |
 | Discord | `discord_fetch.py` | Discord API |
@@ -40,16 +40,62 @@ python3 community_aggregate.py --preset x-news
 
 ### X/Twitter standalone
 ```bash
-export TWITTER_BEARER_TOKEN="your-token"
+# Default backend: Chrome on an Android device (see "X/Twitter via ADB" below)
 python3 x_fetch.py search "#AI lang:en" --limit 20
+python3 x_fetch.py search "min_faves:1000" --top --limit 20
 python3 x_fetch.py user elonmusk --limit 10
+
+# Paid X API v2 instead
+X_BACKEND=api TWITTER_BEARER_TOKEN="your-token" python3 x_fetch.py search "#AI lang:en"
 ```
+
+### X/Twitter via ADB (default backend)
+
+The X API needs a paid token, so the default backend reads x.com in **Chrome on an
+Android phone that is already logged in to X**, over ADB and Chrome DevTools:
+
+1. Enable USB or wireless debugging on the phone and make sure `adb devices` lists it.
+2. Log in to x.com once in the phone's Chrome with the account used for collection.
+3. Run `python3 x_fetch.py search "query"` on the host that has ADB access.
+
+Each run forwards a free local port to Chrome's `chrome_devtools_remote` socket,
+opens **one dedicated tab**, reads the rendered posts (id, url, author, ISO time,
+full text, exact reply/repost/like/bookmark/view counts), then closes the tab and
+removes the port forward. Auto-translated posts are switched back to the original
+text first. Output matches the API backend (`items[]` with `id, text, url, author,
+username, created_at, likes, retweets, replies, quotes, impressions`, plus
+`bookmarks`, `lang`, `translated`, `backend`).
+
+| Env Var | Purpose | Default |
+|---|---|---|
+| `X_BACKEND` | `adb` or `api` | `adb` |
+| `X_ADB_SERIAL` | device for `adb -s` | only connected device |
+| `X_ADB_BIN` | adb binary | `adb` |
+| `X_ADB_BUSY_POLICY` | `skip` refuses to run while the phone is in use (screen on, non-launcher app in front); `force` runs anyway | `skip` |
+| `X_ADB_PAGE_TIMEOUT` | seconds to wait for posts to render | `30` |
+| `X_ADB_CHROME_PACKAGE` | Chrome package name | `com.android.chrome` |
+| `X_HOT_QUERY` | X search used for the aggregator's generic `hot` query on the ADB backend | `min_faves:1000 -filter:replies` |
+
+Notes and limits:
+
+- **Read-only.** The collector never posts, likes, follows or types; it only
+  creates, reads and closes its own tab and never reads other tabs.
+- **Screen.** Android Chrome does not render background tabs, so the collector
+  brings Chrome to the front for a few seconds and returns to the home screen
+  afterwards when it started there. Runs are skipped while someone is using the
+  phone unless `X_ADB_BUSY_POLICY=force`.
+- **DevTools exposure.** While a run is active, the forwarded port gives local
+  processes on the ADB host DevTools access to the phone's whole Chrome profile.
+  The port is removed in a `finally` block; run it only on a trusted host.
+- **Account risk.** Automated reading may conflict with X's terms; keep the
+  frequency low and prefer a dedicated collection account.
+- Counts come from X's accessibility labels (Korean and English supported).
 
 ## Configuration
 
 | Env Var | Purpose | Default |
 |---|---|---|
-| `TWITTER_BEARER_TOKEN` | X API v2 auth | unset; provide explicitly for X runs |
+| `TWITTER_BEARER_TOKEN` | X API v2 auth (`X_BACKEND=api` only) | unset; provide explicitly for API runs |
 | `SEARXNG_BASE_URL` | SearXNG instance | unset; provide an operator-approved endpoint for live runs (unset → the `searxng` source is skipped with a warning) |
 | `SEARXNG_CA_FILE` | Extra CA bundle (PEM) for a privately signed SearXNG/feed host; added to the system store, TLS verification stays on | unset |
 | `COMMUNITY_SCANNER_UA` | User-Agent prefix | `community-scanner-*` |
@@ -61,7 +107,7 @@ Python 3.9+ standard library only. No pip installs required.
 ## CI scope
 
 - `.github/workflows/baseline-ci.yml` runs Python compile checks, import smoke checks, CLI `--help` smoke checks, Markdown/relative-link validation, and a conservative secret-pattern scan.
-- CI intentionally does not call Reddit, DC Inside, GitHub, HN, YouTube, SearXNG, X/Twitter, Discord, or RSS endpoints.
+- CI intentionally does not call Reddit, DC Inside, GitHub, HN, YouTube, SearXNG, X/Twitter, Discord, or RSS endpoints, and never invokes `adb` (the ADB backend is covered by offline parser, protocol and dispatch tests).
 - Live scanner runs remain manual/scheduled operations and should use explicit credentials/environment outside CI.
 
 ## License
