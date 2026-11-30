@@ -319,9 +319,24 @@ def _http_json(port: int, path: str) -> Any:
         return json.loads(resp.read(MAX_MESSAGE_BYTES))
 
 
+READY_JS = "document.querySelectorAll('article[data-testid=\"tweet\"]').length"
+SCROLL_JS = "window.scrollBy(0, window.innerHeight * 1.8)"
+
+
 def collect(url: str, limit: int, max_scrolls: int = 6,
-            sleep: Callable[[float], None] = time.sleep) -> List[Dict[str, Any]]:
-    """Open own tab at url, gather up to limit posts, close tab. Never touches other tabs."""
+            sleep: Callable[[float], None] = time.sleep, *,
+            ready_js: str = READY_JS, extract_js: str = EXTRACT_JS,
+            normalize_row: Callable[[Dict[str, Any]], Dict[str, Any]] = normalize,
+            prepare_js: Optional[str] = SHOW_ORIGINAL_JS,
+            scroll_js: str = SCROLL_JS) -> List[Dict[str, Any]]:
+    """Open own tab at url, gather up to limit rows, close tab. Never touches other tabs.
+
+    Defaults read X posts. Other sites (``reddit_adb_fetch.py``) pass their own
+    ``ready_js`` (truthy once content rendered), ``extract_js`` (list of raw rows,
+    each with a unique ``id``), ``normalize_row``, optional ``prepare_js`` (run
+    before every extraction) and ``scroll_js``; the device handling — busy skip,
+    wake, Chrome to front, own tab, cleanup and giving the screen back — is shared.
+    """
     state = device_state()
     if BUSY_POLICY != "force" and is_busy(state):
         raise XAdbError(f"device in use ({state['focus']} in front) — skipped; set X_ADB_BUSY_POLICY=force to override")
@@ -372,21 +387,21 @@ def collect(url: str, limit: int, max_scrolls: int = 6,
             deadline = time.monotonic() + PAGE_TIMEOUT
             while time.monotonic() < deadline:
                 sleep(1)
-                if page.evaluate("document.querySelectorAll('article[data-testid=\"tweet\"]').length") or 0:
+                if page.evaluate(ready_js) or 0:
                     break
             items: Dict[str, Dict[str, Any]] = {}
             stale = scrolls = 0
             while len(items) < limit and scrolls <= max_scrolls and stale < 2:
-                if page.evaluate(SHOW_ORIGINAL_JS):
+                if prepare_js and page.evaluate(prepare_js):
                     sleep(1.2)
                 before = len(items)
-                for raw in page.evaluate(EXTRACT_JS) or []:
+                for raw in page.evaluate(extract_js) or []:
                     if raw.get("id") and raw["id"] not in items:
-                        items[raw["id"]] = normalize(raw)
+                        items[raw["id"]] = normalize_row(raw)
                 stale = stale + 1 if len(items) == before else 0
                 if len(items) >= limit:
                     break
-                page.evaluate("window.scrollBy(0, window.innerHeight * 1.8)")
+                page.evaluate(scroll_js)
                 scrolls += 1
                 sleep(2.2)
             return list(items.values())[:limit]

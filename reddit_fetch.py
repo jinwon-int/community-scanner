@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+"""Reddit collector entry point for community scanner.
+
+Backend is chosen by ``REDDIT_BACKEND``:
+  adb (default)  reddit.com rendered in Chrome on an Android device via ADB +
+                 DevTools (``reddit_adb_fetch.py``) — Reddit blocks the direct
+                 ``.json``/``.rss`` requests with HTTP 403.
+  http           direct requests to Reddit's ``.json``/``.rss`` endpoints (this module).
+Both backends share this CLI and output contract.
+"""
 from __future__ import annotations
 import os
 
@@ -366,7 +375,8 @@ def add_format_arg(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Fetch public Reddit data from the CLI for agent use.")
+    parser = argparse.ArgumentParser(description="Fetch public Reddit data from the CLI for agent use "
+                                                 "(REDDIT_BACKEND=adb|http, default adb).")
     parser.add_argument("--format", choices=("json", "text"), default="json", help="Output format")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -398,9 +408,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
+REDDIT_BACKEND = os.environ.get("REDDIT_BACKEND", "adb").strip().lower() or "adb"
+
+
+def _adb_main(argv: List[str]) -> int:
+    """Delegate to the sibling reddit_adb_fetch.py (same CLI and output contract)."""
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().with_name("reddit_adb_fetch.py")
+    spec = importlib.util.spec_from_file_location("reddit_adb_fetch", path)
+    if spec is None or spec.loader is None or not path.exists():
+        print(json.dumps({"error": "reddit_adb_fetch.py not found next to reddit_fetch.py"}, ensure_ascii=False))
+        return 1
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if REDDIT_BACKEND != "http":
+        return _adb_main(argv)
     parser = build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     output_format = getattr(args, "format", None) or "json"
 
     try:
