@@ -81,9 +81,14 @@ Notes and limits:
 - **Read-only.** The collector never posts, likes, follows or types; it only
   creates, reads and closes its own tab and never reads other tabs.
 - **Screen.** Android Chrome does not render background tabs, so the collector
-  brings Chrome to the front for a few seconds and returns to the home screen
-  afterwards when it started there. Runs are skipped while someone is using the
-  phone unless `X_ADB_BUSY_POLICY=force`.
+  brings Chrome to the front for a few seconds and afterwards puts the phone back:
+  home screen if it started there, home screen and screen off again if the screen
+  was off. Nothing is undone if someone opened another app during the run. Runs
+  are skipped while someone is using the phone unless `X_ADB_BUSY_POLICY=force`.
+- **Screen off.** Chrome barely renders while the screen is off, so a run that
+  starts with the screen off wakes it for the run and turns it off again
+  afterwards. On a device with a secure lock screen the page cannot render
+  behind it; use a device without one or run while it is unlocked.
 - **DevTools exposure.** While a run is active, the forwarded port gives local
   processes on the ADB host DevTools access to the phone's whole Chrome profile.
   The port is removed in a `finally` block; run it only on a trusted host.

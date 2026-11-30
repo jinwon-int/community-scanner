@@ -92,6 +92,28 @@ def is_busy(state: Dict[str, Any]) -> bool:
     return bool(state.get("awake")) and bool(state.get("focus")) and state.get("focus") != state.get("home")
 
 
+# Windows that may be in front when the device is idle (lock screen / always-on display).
+_IDLE_WINDOWS = ("NotificationShade", "StatusBar", "Keyguard")
+
+
+def restore_keys(start: Dict[str, Any], now: Dict[str, Any], chrome_package: str) -> List[str]:
+    """Key events that put the phone back the way the run found it.
+
+    Only undo our own foreground switch: if the person picked up the phone during
+    the run and opened another app, leave everything as it is.
+    """
+    front = now.get("focus", "")
+    if front and front not in (chrome_package, start.get("home"), *_IDLE_WINDOWS):
+        return []
+    started_asleep = not start.get("awake")
+    keys: List[str] = []
+    if started_asleep or (start.get("focus") and start.get("focus") == start.get("home")):
+        keys.append("KEYCODE_HOME")
+    if started_asleep:
+        keys.append("KEYCODE_SLEEP")  # no-op if the screen is still off
+    return keys
+
+
 def device_state() -> Dict[str, Any]:
     return parse_device_state(
         _adb("shell", "dumpsys", "power"),
@@ -305,6 +327,11 @@ def collect(url: str, limit: int, max_scrolls: int = 6,
         raise XAdbError(f"device in use ({state['focus']} in front) — skipped; set X_ADB_BUSY_POLICY=force to override")
     # Android freezes a backgrounded Chrome (its DevTools socket stops answering) and does not
     # render background tabs, so bring Chrome to the front first and keep it there for the run.
+    if not state.get("awake"):
+        # Chrome barely renders with the screen off (0-3 posts in tests): wake it for the
+        # run; restore_keys() turns it off again afterwards.
+        _adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        sleep(1)
     if state.get("focus") != CHROME_PACKAGE:
         _adb("shell", "monkey", "-p", CHROME_PACKAGE, "-c", "android.intent.category.LAUNCHER", "1")
         sleep(2)
@@ -377,11 +404,15 @@ def collect(url: str, limit: int, max_scrolls: int = 6,
             _adb("forward", "--remove", f"tcp:{port}")
         except XAdbError:
             pass
-        if state.get("focus") and state.get("focus") == state.get("home"):
-            try:
-                _adb("shell", "input", "keyevent", "KEYCODE_HOME")  # give the screen back
-            except XAdbError:
-                pass
+        try:
+            keys = restore_keys(state, device_state(), CHROME_PACKAGE)
+            for key in keys:
+                _adb("shell", "input", "keyevent", key)  # give the screen back
+                sleep(1)  # a SLEEP sent right after HOME is dropped on some devices
+            if "KEYCODE_SLEEP" in keys and device_state().get("awake"):
+                _adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
+        except XAdbError:
+            pass
 
 
 # ----------------------------------------------------------------------- cli
