@@ -85,6 +85,27 @@ class DeviceStateTests(unittest.TestCase):
             adb.assert_not_called()
 
 
+class RestoreKeysTests(unittest.TestCase):
+    H, C = "com.example.launcher", "com.android.chrome"
+
+    def st(self, awake, focus):
+        return {"awake": awake, "focus": focus, "home": self.H}
+
+    def test_screen_off_start_goes_home_and_back_to_sleep(self):
+        self.assertEqual(x.restore_keys(self.st(False, "NotificationShade"), {"focus": self.C}, self.C),
+                         ["KEYCODE_HOME", "KEYCODE_SLEEP"])
+        self.assertEqual(x.restore_keys(self.st(False, ""), {"focus": "NotificationShade"}, self.C),
+                         ["KEYCODE_HOME", "KEYCODE_SLEEP"])
+
+    def test_launcher_start_goes_home_only(self):
+        self.assertEqual(x.restore_keys(self.st(True, self.H), {"focus": self.C}, self.C), ["KEYCODE_HOME"])
+
+    def test_never_undo_when_someone_took_over_or_chrome_was_in_use(self):
+        self.assertEqual(x.restore_keys(self.st(False, ""), {"focus": "com.example.app"}, self.C), [])
+        self.assertEqual(x.restore_keys(self.st(True, self.H), {"focus": "com.example.app"}, self.C), [])
+        self.assertEqual(x.restore_keys(self.st(True, self.C), {"focus": self.C}, self.C), [])
+
+
 class FakeSock:
     def __init__(self, data):
         self.data, self.sent = data, b""
