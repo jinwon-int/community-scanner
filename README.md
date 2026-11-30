@@ -6,7 +6,7 @@ Multi-source community signal aggregator for OpenClaw agents.
 
 | Source | Fetch Script | API |
 |---|---|---|
-| Reddit | `reddit_fetch.py` | Reddit JSON API (no auth) |
+| Reddit | `reddit_fetch.py` → `reddit_adb_fetch.py` | reddit.com in Chrome on an Android device via ADB + DevTools (default); Reddit JSON/RSS endpoints with `REDDIT_BACKEND=http` |
 | DC Inside | `dc_fetch.py` | DC Inside web/API |
 | GitHub | `github_fetch.py` | GitHub API |
 | Hacker News | `hn_fetch.py` | HN Firebase API |
@@ -96,6 +96,52 @@ Notes and limits:
   frequency low and prefer a dedicated collection account.
 - Counts come from X's accessibility labels (Korean and English supported).
 
+### Reddit via ADB (default backend)
+
+Reddit now answers direct `.json`/`.rss` requests with HTTP 403 ("blocked by
+network security"), even from a phone browser, while the normal web pages still
+render without login. So `reddit_fetch.py` by default delegates to
+`reddit_adb_fetch.py`, which reads the rendered reddit.com pages in the **same
+phone Chrome** the X backend uses. No Reddit login is needed.
+
+```bash
+python3 reddit_fetch.py subreddit LocalLLaMA --sort hot --limit 40
+python3 reddit_fetch.py search "qwen" --subreddit LocalLLaMA --sort top --time week --limit 20
+python3 reddit_fetch.py post 1abcdef
+python3 reddit_fetch.py comments https://www.reddit.com/r/x/comments/1abcdef/title/ --sort top --limit 20
+
+# Old direct-HTTP path
+REDDIT_BACKEND=http python3 reddit_fetch.py subreddit python
+```
+
+- **Same contract.** Same CLI and payloads as the HTTP backend; items go through
+  `normalize_submission` (comments use the `flatten_comments` keys), plus a
+  top-level `"backend": "adb"`. Fields the page does not show are `null`:
+  `selftext` is only filled for text posts, `over_18`/`spoiler`/`stickied` are
+  `null` on subreddit feeds (search results do carry `over_18`/`spoiler`), search
+  results have no `url`/`selftext`, and `search_summary`/`search_updated` are empty.
+- **Same device handling.** It reuses `x_adb_fetch.collect`, so the busy skip,
+  wake/sleep, own-tab-only, port-forward cleanup and giving the screen back are
+  exactly those of the X backend (see above), and the `X_ADB_SERIAL`, `X_ADB_BIN`,
+  `X_ADB_BUSY_POLICY`, `X_ADB_PAGE_TIMEOUT` and `X_ADB_CHROME_PACKAGE` settings
+  apply to Reddit runs too. The only Reddit-specific variable is `REDDIT_BACKEND`
+  (`adb` default, `http` for the old path).
+- **Errors.** A busy device, Reddit's block page or a bad argument prints a JSON
+  object with `error` (and `items: []`) and exits 1; `--format text` prints
+  `ERROR: ...` to stderr instead.
+- **Limits.** Feeds are scrolled until `--limit` (de-duplicated, at most six
+  scrolls, about 25 posts per scroll). The post page only renders the first few
+  comments without clicking "more comments", which the collector does not do, so
+  `comments` usually returns fewer than `--limit`. The aggregator's generic `hot`
+  query reads four subreddits, i.e. four short device runs. Text and layout are
+  Reddit's mobile web DOM (`shreddit-post`, `shreddit-comment`, search result
+  units) and may change without notice.
+
+| Env Var | Purpose | Default |
+|---|---|---|
+| `REDDIT_BACKEND` | `adb` or `http` | `adb` |
+| `X_ADB_*` | device, adb binary, busy policy, page timeout, Chrome package (shared with X) | see X table |
+
 ## Configuration
 
 | Env Var | Purpose | Default |
@@ -112,7 +158,7 @@ Python 3.9+ standard library only. No pip installs required.
 ## CI scope
 
 - `.github/workflows/baseline-ci.yml` runs Python compile checks, import smoke checks, CLI `--help` smoke checks, Markdown/relative-link validation, and a conservative secret-pattern scan.
-- CI intentionally does not call Reddit, DC Inside, GitHub, HN, YouTube, SearXNG, X/Twitter, Discord, or RSS endpoints, and never invokes `adb` (the ADB backend is covered by offline parser, protocol and dispatch tests).
+- CI intentionally does not call Reddit, DC Inside, GitHub, HN, YouTube, SearXNG, X/Twitter, Discord, or RSS endpoints, and never invokes `adb` (the X and Reddit ADB backends are covered by offline parser, protocol, normalization and dispatch tests).
 - Live scanner runs remain manual/scheduled operations and should use explicit credentials/environment outside CI.
 
 ## License
