@@ -215,17 +215,12 @@ class BackendDispatchTests(unittest.TestCase):
             return subprocess.run([sys.executable, str(Path(d) / "reddit_fetch.py"), *args],
                                   capture_output=True, text=True, timeout=10, env=env, cwd=d)
 
-    def test_default_backend_is_adb(self):
-        result = self.run_reddit_fetch(None, "subreddit", "python", "--limit", "3")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["items"][0]["argv"], ["subreddit", "python", "--limit", "3"])
-
-    def test_http_backend_keeps_old_path(self):
-        # An invalid ref fails before any request, so this stays offline.
-        result = self.run_reddit_fetch("http", "post", "not a post")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("Could not extract Reddit post id", result.stderr)
-        self.assertNotIn("argv", result.stdout)
+    def test_always_adb_even_if_old_env_is_set(self):
+        for env_backend in (None, "http", "adb"):
+            with self.subTest(env=env_backend):
+                result = self.run_reddit_fetch(env_backend, "subreddit", "python", "--limit", "3")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["items"][0]["argv"], ["subreddit", "python", "--limit", "3"])
 
 
 class AggregateTests(unittest.TestCase):

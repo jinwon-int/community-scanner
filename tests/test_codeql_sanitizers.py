@@ -12,7 +12,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import dc_fetch  # noqa: E402
 import news_feeds  # noqa: E402
-import reddit_fetch  # noqa: E402
 
 
 def _new_dc_text(raw: str) -> str:
@@ -28,18 +27,6 @@ class XHostTest(unittest.TestCase):
         for url in ("https://evil.com/?q=x.com", "https://notx.com/a", "https://x.com.evil.example/",
                     "https://example.com/x.com/path", "", "not a url"):
             self.assertFalse(news_feeds._is_x_host(url), url)
-
-
-class RedditPermalinkTest(unittest.TestCase):
-    def test_reddit_link_becomes_relative_like_before(self):
-        link = "https://www.reddit.com/r/python/comments/abc123/title/?utm=1#c"
-        self.assertEqual(reddit_fetch._reddit_permalink(link),
-                         link.replace("https://www.reddit.com", ""))
-
-    def test_lookalike_and_foreign_hosts_are_unchanged(self):
-        for link in ("https://www.reddit.com.evil.example/r/x", "https://old.reddit.com/r/x",
-                     "http://www.reddit.com/r/x", "https://example.com/r/x"):
-            self.assertEqual(reddit_fetch._reddit_permalink(link), link)
 
 
 class DcFragmentTextTest(unittest.TestCase):

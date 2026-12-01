@@ -10,7 +10,10 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 NETWORK_SCRIPTS = ["community_aggregate", "dc_fetch", "discord_fetch", "github_fetch", "hn_fetch",
-                   "news_feeds", "reddit_fetch", "x_fetch", "youtube_fetch"]
+                   "news_feeds", "x_fetch", "youtube_fetch"]
+# reddit_fetch.py makes no HTTP requests of its own (ADB-only since the HTTP backend was removed);
+# it still owns the shared _clean_line used for text mode.
+TEXT_SCRIPTS = NETWORK_SCRIPTS + ["reddit_fetch"]
 
 
 def load(name):
@@ -25,7 +28,7 @@ class ControlCharTests(unittest.TestCase):
     """F4: scraped fields cannot forge rows or ANSI sequences in text mode."""
 
     def test_clean_line_strips_c0_c1_and_del(self):
-        for name in NETWORK_SCRIPTS:
+        for name in TEXT_SCRIPTS:
             with self.subTest(script=name):
                 clean = load(name)._clean_line
                 out = clean("ok\nFAKE ROW\r\x1b[31mred\x7f\x9bend\tx")
@@ -52,6 +55,11 @@ class ControlCharTests(unittest.TestCase):
 
 class ResponseCapTests(unittest.TestCase):
     """F5: response bodies are bounded."""
+
+    def test_reddit_fetch_makes_no_direct_http_requests(self):
+        text = (ROOT / "reddit_fetch.py").read_text()
+        for needle in ("import urllib", "urlopen(", "REDDIT_BACKEND"):
+            self.assertNotIn(needle, text)
 
     def test_every_network_script_caps_reads(self):
         for name in NETWORK_SCRIPTS:

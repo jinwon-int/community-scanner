@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Reddit collector that reads reddit.com in Chrome on an Android device (ADB + DevTools).
 
-Reddit answers this project's direct ``.json``/``.rss`` requests with HTTP 403
-("blocked by network security"), even from the phone's own browser. The normal
+Reddit answers direct ``.json``/``.rss`` requests with HTTP 403 ("blocked by
+network security"), even from the phone's own browser, so this is the only
+Reddit backend (the direct HTTP one was removed). The normal
 web pages still render there without login, so this backend reads the rendered
 DOM instead (``shreddit-post``, ``shreddit-comment`` and the search result units).
 
