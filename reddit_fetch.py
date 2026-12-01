@@ -1,52 +1,30 @@
 #!/usr/bin/env python3
 """Reddit collector entry point for community scanner.
 
-Backend is chosen by ``REDDIT_BACKEND``:
-  adb (default)  reddit.com rendered in Chrome on an Android device via ADB +
-                 DevTools (``reddit_adb_fetch.py``) — Reddit blocks the direct
-                 ``.json``/``.rss`` requests with HTTP 403.
-  http           direct requests to Reddit's ``.json``/``.rss`` endpoints (this module).
-Both backends share this CLI and output contract.
+Reddit is read only through Chrome on an Android device via ADB + DevTools
+(``reddit_adb_fetch.py``). The direct ``.json``/``.rss`` HTTP backend was
+removed: Reddit answers it with HTTP 403 (and plain page requests with a
+JavaScript bot check). This module keeps the shared CLI, output contract and
+normalizers that the ADB backend reuses.
 """
 from __future__ import annotations
-import os
 
 import argparse
 import json
 import re
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
-USER_AGENT = os.environ.get("COMMUNITY_SCANNER_UA", "community-scanner-reddit/0.1")
 BASE = "https://www.reddit.com"
-DEFAULT_TIMEOUT = 20
 VALID_LIST_SORTS = {"hot", "new", "top", "rising", "controversial"}
 VALID_SEARCH_SORTS = {"relevance", "hot", "top", "new", "comments"}
 VALID_COMMENT_SORTS = {"confidence", "top", "new", "controversial", "old", "qa"}
 VALID_TIME = {"hour", "day", "week", "month", "year", "all"}
-ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 
 
 class RedditFetchError(RuntimeError):
     pass
-
-
-# Upper bound for one HTTP response body; larger bodies fail instead of being
-# buffered without limit (community-scanner#10 F5).
-MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-
-
-def _read_capped(resp, limit: int = MAX_RESPONSE_BYTES) -> bytes:
-    data = resp.read(limit + 1)
-    if len(data) > limit:
-        raise RedditFetchError(f"response body exceeds {limit} bytes")
-    return data
 
 
 # Text mode only: C0/C1 controls (newline, CR, ESC, ...) in scraped fields could
@@ -56,60 +34,6 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 def _clean_line(value) -> str:
     return _CONTROL_CHARS_RE.sub(" ", str(value))
-
-
-def _reddit_permalink(link: str) -> str:
-    """Strip ``https://www.reddit.com`` to a site-relative permalink.
-
-    Compare the parsed scheme and host exactly: a prefix test also accepted
-    ``https://www.reddit.com.evil.example/...`` (CodeQL
-    py/incomplete-url-substring-sanitization, community-scanner#8). Any other
-    URL is returned unchanged, as before.
-    """
-    parts = urllib.parse.urlsplit(link)
-    if parts.scheme == "https" and parts.netloc == "www.reddit.com":
-        return urllib.parse.urlunsplit(("", "", parts.path, parts.query, parts.fragment))
-    return link
-
-
-def request(url: str):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-        },
-    )
-    try:
-        return urllib.request.urlopen(req, timeout=DEFAULT_TIMEOUT)
-    except urllib.error.HTTPError as exc:
-        detail = exc.reason
-        try:
-            body = exc.read().decode("utf-8", "replace")
-            if body:
-                detail = f"{detail}: {body[:220]}"
-        except Exception:
-            pass
-        raise RedditFetchError(f"HTTP {exc.code} for {url} ({detail})") from exc
-    except urllib.error.URLError as exc:
-        raise RedditFetchError(f"Network error for {url}: {exc.reason}") from exc
-
-
-def fetch_json(path: str, params: Optional[Dict[str, Any]] = None) -> Any:
-    query = dict(params or {})
-    url = f"{BASE}{path}"
-    if query:
-        url = f"{url}?{urllib.parse.urlencode(query)}"
-    with request(url) as resp:
-        return json.loads(_read_capped(resp))
-
-
-def fetch_bytes(path: str, params: Optional[Dict[str, Any]] = None) -> bytes:
-    query = dict(params or {})
-    url = f"{BASE}{path}"
-    if query:
-        url = f"{url}?{urllib.parse.urlencode(query)}"
-    with request(url) as resp:
-        return _read_capped(resp)
 
 
 def utc_iso(ts: Optional[float]) -> Optional[str]:
@@ -193,141 +117,6 @@ def extract_post_id(value: str) -> str:
     raise RedditFetchError(f"Could not extract Reddit post id from: {value}")
 
 
-def parse_feed_entries(xml_bytes: bytes) -> List[Dict[str, str]]:
-    root = ET.fromstring(xml_bytes)
-    out: List[Dict[str, str]] = []
-    for entry in root.findall("atom:entry", ATOM_NS):
-        title = (entry.findtext("atom:title", default="", namespaces=ATOM_NS) or "").strip()
-        updated = (entry.findtext("atom:updated", default="", namespaces=ATOM_NS) or "").strip()
-        summary = (entry.findtext("atom:content", default="", namespaces=ATOM_NS) or "").strip()
-        link = ""
-        for node in entry.findall("atom:link", ATOM_NS):
-            href = node.attrib.get("href")
-            rel = node.attrib.get("rel", "alternate")
-            if href and rel == "alternate":
-                link = href
-                break
-            if href and not link:
-                link = href
-        out.append({
-            "title": title,
-            "updated": updated,
-            "summary": excerpt(summary, 320),
-            "link": link,
-        })
-    return out
-
-
-def fetch_listing(subreddit: str, sort: str, limit: int, time_filter: str) -> Dict[str, Any]:
-    if sort not in VALID_LIST_SORTS:
-        raise RedditFetchError(f"Invalid sort: {sort}")
-    if time_filter not in VALID_TIME:
-        raise RedditFetchError(f"Invalid time filter: {time_filter}")
-    params: Dict[str, Any] = {"limit": limit}
-    if sort in {"top", "controversial"}:
-        params["t"] = time_filter
-    data = fetch_json(f"/r/{urllib.parse.quote(subreddit)}/{sort}.json", params)
-    posts = [normalize_submission(child.get("data", {})) for child in data.get("data", {}).get("children", []) if child.get("kind") == "t3"]
-    return {
-        "mode": "subreddit",
-        "subreddit": subreddit,
-        "sort": sort,
-        "time": time_filter,
-        "count": len(posts),
-        "items": posts,
-        "fetched_at": utc_iso(time.time()),
-    }
-
-
-def fetch_search(query: str, subreddit: Optional[str], sort: str, limit: int, time_filter: str) -> Dict[str, Any]:
-    if sort not in VALID_SEARCH_SORTS:
-        raise RedditFetchError(f"Invalid search sort: {sort}")
-    if time_filter not in VALID_TIME:
-        raise RedditFetchError(f"Invalid time filter: {time_filter}")
-    params: Dict[str, Any] = {
-        "q": query,
-        "sort": sort,
-        "t": time_filter,
-    }
-    if subreddit:
-        path = f"/r/{urllib.parse.quote(subreddit)}/search.rss"
-        params["restrict_sr"] = "on"
-    else:
-        path = "/search.rss"
-
-    entries = parse_feed_entries(fetch_bytes(path, params))[:limit]
-    items: List[Dict[str, Any]] = []
-    for entry in entries:
-        link = entry.get("link") or ""
-        try:
-            post = fetch_post(link)["post"]
-            post["search_summary"] = entry.get("summary") or ""
-            post["search_updated"] = entry.get("updated") or ""
-            items.append(post)
-        except RedditFetchError:
-            items.append({
-                "id": extract_post_id(link) if "/comments/" in link else None,
-                "title": entry.get("title"),
-                "subreddit": subreddit,
-                "author": None,
-                "score": None,
-                "num_comments": None,
-                "created_utc": None,
-                "created_iso": None,
-                "permalink": _reddit_permalink(link),
-                "url": link,
-                "selftext": "",
-                "selftext_excerpt": entry.get("summary") or "",
-                "search_summary": entry.get("summary") or "",
-                "search_updated": entry.get("updated") or "",
-            })
-    return {
-        "mode": "search",
-        "query": query,
-        "subreddit": subreddit,
-        "sort": sort,
-        "time": time_filter,
-        "count": len(items),
-        "items": items,
-        "fetched_at": utc_iso(time.time()),
-    }
-
-
-def fetch_post(post_ref: str) -> Dict[str, Any]:
-    post_id = extract_post_id(post_ref)
-    data = fetch_json(f"/comments/{post_id}/.json", {"limit": 1})
-    try:
-        post = normalize_submission(data[0]["data"]["children"][0]["data"])
-    except Exception as exc:
-        raise RedditFetchError(f"Unexpected post payload for {post_ref}") from exc
-    return {
-        "mode": "post",
-        "post": post,
-        "fetched_at": utc_iso(time.time()),
-    }
-
-
-def fetch_comments(post_ref: str, sort: str, limit: int) -> Dict[str, Any]:
-    if sort not in VALID_COMMENT_SORTS:
-        raise RedditFetchError(f"Invalid comment sort: {sort}")
-    post_id = extract_post_id(post_ref)
-    data = fetch_json(f"/comments/{post_id}/.json", {"sort": sort, "limit": limit})
-    try:
-        post = normalize_submission(data[0]["data"]["children"][0]["data"])
-        comments_listing = data[1]["data"]["children"]
-    except Exception as exc:
-        raise RedditFetchError(f"Unexpected comment payload for {post_ref}") from exc
-    comments = flatten_comments(comments_listing, limit=limit)
-    return {
-        "mode": "comments",
-        "sort": sort,
-        "count": len(comments),
-        "post": post,
-        "items": comments,
-        "fetched_at": utc_iso(time.time()),
-    }
-
-
 def render_submission_text(post: Dict[str, Any]) -> str:
     lines = [
         f"- r/{post.get('subreddit')} | {post.get('title')}",
@@ -376,7 +165,7 @@ def add_format_arg(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Fetch public Reddit data from the CLI for agent use "
-                                                 "(REDDIT_BACKEND=adb|http, default adb).")
+                                                 "(phone Chrome via ADB).")
     parser.add_argument("--format", choices=("json", "text"), default="json", help="Output format")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -408,9 +197,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-REDDIT_BACKEND = os.environ.get("REDDIT_BACKEND", "adb").strip().lower() or "adb"
-
-
 def _adb_main(argv: List[str]) -> int:
     """Delegate to the sibling reddit_adb_fetch.py (same CLI and output contract)."""
     import importlib.util
@@ -427,32 +213,7 @@ def _adb_main(argv: List[str]) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if REDDIT_BACKEND != "http":
-        return _adb_main(argv)
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    output_format = getattr(args, "format", None) or "json"
-
-    try:
-        if args.command == "subreddit":
-            payload = fetch_listing(args.name, args.sort, args.limit, args.time)
-        elif args.command == "search":
-            payload = fetch_search(args.query, args.subreddit, args.sort, args.limit, args.time)
-        elif args.command == "post":
-            payload = fetch_post(args.ref)
-        elif args.command == "comments":
-            payload = fetch_comments(args.ref, args.sort, args.limit)
-        else:
-            raise RedditFetchError(f"Unknown command: {args.command}")
-    except RedditFetchError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-
-    if output_format == "text":
-        print(emit_text(payload))
-    else:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0
+    return _adb_main(argv)
 
 
 if __name__ == "__main__":

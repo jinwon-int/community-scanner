@@ -6,7 +6,7 @@ Multi-source community signal aggregator for OpenClaw agents.
 
 | Source | Fetch Script | API |
 |---|---|---|
-| Reddit | `reddit_fetch.py` → `reddit_adb_fetch.py` | reddit.com in Chrome on an Android device via ADB + DevTools (default); Reddit JSON/RSS endpoints with `REDDIT_BACKEND=http` |
+| Reddit | `reddit_fetch.py` → `reddit_adb_fetch.py` | reddit.com in Chrome on an Android device via ADB + DevTools (only backend) |
 | DC Inside | `dc_fetch.py` | DC Inside web/API |
 | GitHub | `github_fetch.py` | GitHub API |
 | Hacker News | `hn_fetch.py` | HN Firebase API |
@@ -96,25 +96,24 @@ Notes and limits:
   frequency low and prefer a dedicated collection account.
 - Counts come from X's accessibility labels (Korean and English supported).
 
-### Reddit via ADB (default backend)
+### Reddit via ADB (only backend)
 
 Reddit now answers direct `.json`/`.rss` requests with HTTP 403 ("blocked by
 network security"), even from a phone browser, while the normal web pages still
-render without login. So `reddit_fetch.py` by default delegates to
-`reddit_adb_fetch.py`, which reads the rendered reddit.com pages in the **same
-phone Chrome** the X backend uses. No Reddit login is needed.
+render without login (a plain HTTP client gets a JavaScript bot check instead).
+So `reddit_fetch.py` always delegates to `reddit_adb_fetch.py`, which reads the
+rendered reddit.com pages in the **same phone Chrome** the X backend uses. No
+Reddit login is needed. The direct HTTP backend (`REDDIT_BACKEND=http`) has been
+removed; the variable is ignored if still set.
 
 ```bash
 python3 reddit_fetch.py subreddit LocalLLaMA --sort hot --limit 40
 python3 reddit_fetch.py search "qwen" --subreddit LocalLLaMA --sort top --time week --limit 20
 python3 reddit_fetch.py post 1abcdef
 python3 reddit_fetch.py comments https://www.reddit.com/r/x/comments/1abcdef/title/ --sort top --limit 20
-
-# Old direct-HTTP path
-REDDIT_BACKEND=http python3 reddit_fetch.py subreddit python
 ```
 
-- **Same contract.** Same CLI and payloads as the HTTP backend; items go through
+- **Contract.** The CLI and payload shape of the former HTTP backend; items go through
   `normalize_submission` (comments use the `flatten_comments` keys), plus a
   top-level `"backend": "adb"`. Fields the page does not show are `null`:
   `selftext` is only filled for text posts, `over_18`/`spoiler`/`stickied` are
@@ -124,8 +123,7 @@ REDDIT_BACKEND=http python3 reddit_fetch.py subreddit python
   wake/sleep, own-tab-only, port-forward cleanup and giving the screen back are
   exactly those of the X backend (see above), and the `X_ADB_SERIAL`, `X_ADB_BIN`,
   `X_ADB_BUSY_POLICY`, `X_ADB_PAGE_TIMEOUT` and `X_ADB_CHROME_PACKAGE` settings
-  apply to Reddit runs too. The only Reddit-specific variable is `REDDIT_BACKEND`
-  (`adb` default, `http` for the old path).
+  apply to Reddit runs too. There is no Reddit-specific variable.
 - **Errors.** A busy device, Reddit's block page or a bad argument prints a JSON
   object with `error` (and `items: []`) and exits 1; `--format text` prints
   `ERROR: ...` to stderr instead.
@@ -139,7 +137,6 @@ REDDIT_BACKEND=http python3 reddit_fetch.py subreddit python
 
 | Env Var | Purpose | Default |
 |---|---|---|
-| `REDDIT_BACKEND` | `adb` or `http` | `adb` |
 | `X_ADB_*` | device, adb binary, busy policy, page timeout, Chrome package (shared with X) | see X table |
 
 ## Configuration
