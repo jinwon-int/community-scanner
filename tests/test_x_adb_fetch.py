@@ -105,6 +105,13 @@ class RestoreKeysTests(unittest.TestCase):
         self.assertEqual(x.restore_keys(self.st(True, self.H), {"focus": "com.example.app"}, self.C), [])
         self.assertEqual(x.restore_keys(self.st(True, self.C), {"focus": self.C}, self.C), [])
 
+    def test_home_is_restored_with_the_home_intent_not_the_key(self):
+        # KEYCODE_HOME hides Samsung pop-up windows (a phone may keep Termux in one for CPU cores)
+        self.assertEqual(x.restore_command("KEYCODE_HOME"),
+                         ["am", "start", "-a", "android.intent.action.MAIN",
+                          "-c", "android.intent.category.HOME"])
+        self.assertEqual(x.restore_command("KEYCODE_SLEEP"), ["input", "keyevent", "KEYCODE_SLEEP"])
+
 
 class FakeSock:
     def __init__(self, data):
