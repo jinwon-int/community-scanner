@@ -114,6 +114,20 @@ def restore_keys(start: Dict[str, Any], now: Dict[str, Any], chrome_package: str
     return keys
 
 
+# KEYCODE_HOME also hides Samsung pop-up (freeform) windows. A phone may keep Termux in one
+# on purpose: One UI 8 then schedules Termux on all CPU cores (cpuset /foreground-boost)
+# instead of the little cores only (/moderate). Launching the home activity returns to the
+# launcher the same way but leaves pop-ups visible (checked on a One UI 8 phone, 2026-12).
+HOME_INTENT = ("am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+
+
+def restore_command(key: str) -> List[str]:
+    """adb shell argv that performs one restore_keys() step."""
+    if key == "KEYCODE_HOME":
+        return list(HOME_INTENT)
+    return ["input", "keyevent", key]
+
+
 def device_state() -> Dict[str, Any]:
     return parse_device_state(
         _adb("shell", "dumpsys", "power"),
@@ -422,7 +436,7 @@ def collect(url: str, limit: int, max_scrolls: int = 6,
         try:
             keys = restore_keys(state, device_state(), CHROME_PACKAGE)
             for key in keys:
-                _adb("shell", "input", "keyevent", key)  # give the screen back
+                _adb("shell", *restore_command(key))  # give the screen back
                 sleep(1)  # a SLEEP sent right after HOME is dropped on some devices
             if "KEYCODE_SLEEP" in keys and device_state().get("awake"):
                 _adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
