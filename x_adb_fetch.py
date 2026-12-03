@@ -46,6 +46,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 ADB_BIN = os.environ.get("X_ADB_BIN", "adb")
 ADB_SERIAL = os.environ.get("X_ADB_SERIAL", "")
 BUSY_POLICY = os.environ.get("X_ADB_BUSY_POLICY", "skip")
+# A shared phone's screen lease (ccc-node scripts/device_lease.py, the device's own
+# ~/.ccc-node/device-lease.json): a live lease held by anyone means "in use" even with
+# BUSY_POLICY=force. Empty = do not look (a host without the file just sees no lease).
+LEASE_FILE = os.environ.get("X_ADB_LEASE_FILE", "~/.ccc-node/device-lease.json")
+# No lease and no touch/key input for this long with an app still in front = a tool
+# left the screen behind (#19): collect anyway and give the screen to the launcher.
+# 0 turns the check off (the old "app in front = in use" rule).
+IDLE_MINUTES = float(os.environ.get("X_ADB_IDLE_MINUTES", "30"))
 PAGE_TIMEOUT = float(os.environ.get("X_ADB_PAGE_TIMEOUT", "30"))
 DEVTOOLS_SOCKET = "chrome_devtools_remote"
 CHROME_PACKAGE = os.environ.get("X_ADB_CHROME_PACKAGE", "com.android.chrome")
@@ -78,18 +86,57 @@ def _adb(*args: str, timeout: float = 20) -> str:
     return proc.stdout
 
 
-def parse_device_state(power: str, window: str, home: str) -> Dict[str, Any]:
-    """Return {awake, focus, home} from ``dumpsys power``/``dumpsys window``/home resolver text."""
+def parse_device_state(power: str, window: str, home: str, uptime: Optional[str] = None) -> Dict[str, Any]:
+    """Return {awake, focus, home} from ``dumpsys power``/``dumpsys window``/home resolver text.
+
+    With ``uptime`` (``/proc/uptime``) also ``idle_ms``: milliseconds since the last
+    touch/key input (``mLastUserActivityTime``, uptime-based; None when unreadable).
+    """
     awake = bool(re.search(r"mWakefulness=Awake", power))
     m = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([A-Za-z0-9_.]+)", window)
     focus = m.group(1) if m else ""
     hm = re.search(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", home)
-    return {"awake": awake, "focus": focus, "home": hm.group(1) if hm else ""}
+    state: Dict[str, Any] = {"awake": awake, "focus": focus, "home": hm.group(1) if hm else ""}
+    if uptime is not None:
+        last = re.search(r"mLastUserActivityTime(?:\(excludingAttention\))?=(\d+)", power)
+        up = re.match(r"\s*(\d+(?:\.\d+)?)", uptime)
+        state["idle_ms"] = max(0, int(float(up.group(1)) * 1000) - int(last.group(1))) if last and up else None
+    return state
 
 
 def is_busy(state: Dict[str, Any]) -> bool:
     """Someone is using the phone: screen on and a non-launcher app in front."""
     return bool(state.get("awake")) and bool(state.get("focus")) and state.get("focus") != state.get("home")
+
+
+def left_behind(state: Dict[str, Any], idle_minutes: Optional[float] = None) -> bool:
+    """A busy-looking screen nobody has touched for ``idle_minutes`` (#19): a tool's leftover.
+
+    A person reading without touching for that long is indistinguishable — the
+    threshold is the trade-off (30 min = the fleet's posting rule for this phone).
+    """
+    limit = IDLE_MINUTES if idle_minutes is None else idle_minutes
+    idle = state.get("idle_ms")
+    return limit > 0 and idle is not None and idle >= limit * 60_000
+
+
+def lease_holder(path: Optional[str] = None, now: Optional[float] = None) -> str:
+    """Who holds a live screen lease ('' = nobody). An unreadable file counts as held."""
+    path = os.path.expanduser(LEASE_FILE if path is None else path)
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):
+        return "unreadable lease file"
+    if not isinstance(rec, dict):
+        return "unreadable lease file"
+    if int(rec.get("expires_at_unix", 0) or 0) <= (time.time() if now is None else now):
+        return ""
+    return f"{_clean_line(rec.get('node', ''))}/{_clean_line(rec.get('purpose', ''))}"[:120]
 
 
 # Windows that may be in front when the device is idle (lock screen / always-on display).
@@ -134,6 +181,7 @@ def device_state() -> Dict[str, Any]:
         _adb("shell", "dumpsys", "window"),
         _adb("shell", "cmd", "package", "resolve-activity", "--brief",
              "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"),
+        _adb("shell", "cat", "/proc/uptime"),
     )
 
 
@@ -352,8 +400,20 @@ def collect(url: str, limit: int, max_scrolls: int = 6,
     wake, Chrome to front, own tab, cleanup and giving the screen back — is shared.
     """
     state = device_state()
+    holder = lease_holder()
+    if holder:
+        # Another node reserved the screen (a release step, a device check): never
+        # interrupt it, whatever BUSY_POLICY says.
+        raise XAdbError(f"screen lease held ({holder}) — skipped")
     if BUSY_POLICY != "force" and is_busy(state):
-        raise XAdbError(f"device in use ({state['focus']} in front) — skipped; set X_ADB_BUSY_POLICY=force to override")
+        if not left_behind(state):
+            raise XAdbError(f"device in use ({state['focus']} in front) — skipped; set X_ADB_BUSY_POLICY=force to override")
+        # #19: no lease and nobody has touched the phone for IDLE_MINUTES — a tool left
+        # this app in front. Collect, then hand the screen to the launcher as if the
+        # run had started there, so the next busy check reads the phone as free.
+        print(f"x_adb: {state['focus']} in front, no input for {state['idle_ms'] // 60_000} min and no "
+              f"screen lease — treating it as left behind", file=sys.stderr)
+        state = {**state, "focus": state.get("home", "")}
     # Android freezes a backgrounded Chrome (its DevTools socket stops answering) and does not
     # render background tabs, so bring Chrome to the front first and keep it there for the run.
     if not state.get("awake"):
