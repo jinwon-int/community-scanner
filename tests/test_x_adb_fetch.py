@@ -1,5 +1,6 @@
 """Offline tests for the ADB/DevTools X backend — no device, no network."""
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -83,6 +84,79 @@ class DeviceStateTests(unittest.TestCase):
             with self.assertRaises(x.XAdbError):
                 x.collect("https://x.com/search?q=a", 5)
             adb.assert_not_called()
+
+
+class LeftBehindAndLeaseTests(unittest.TestCase):
+    """#19: a tool left Chrome in front for 80 min with no lease; the run skipped X and Reddit."""
+    BUSY = {"awake": True, "focus": "com.android.chrome", "home": "com.example.launcher"}
+
+    def test_idle_ms_from_last_user_activity(self):
+        power = "  mWakefulness=Awake\n mLastUserActivityTime(excludingAttention)=3228823825\n"
+        st = x.parse_device_state(power, "", "", "3231196.69 22214862.01\n")
+        self.assertEqual(st["idle_ms"], 3231196690 - 3228823825)
+        older = x.parse_device_state("mWakefulness=Awake\n  mLastUserActivityTime=1000\n", "", "", "2.5 0\n")
+        self.assertEqual(older["idle_ms"], 1500)
+        self.assertIsNone(x.parse_device_state("mWakefulness=Awake", "", "", "")["idle_ms"])
+        self.assertNotIn("idle_ms", x.parse_device_state("mWakefulness=Awake", "", ""))
+
+    def test_left_behind_needs_the_idle_threshold(self):
+        self.assertTrue(x.left_behind({**self.BUSY, "idle_ms": 31 * 60_000}, 30))
+        self.assertFalse(x.left_behind({**self.BUSY, "idle_ms": 29 * 60_000}, 30))
+        self.assertFalse(x.left_behind({**self.BUSY, "idle_ms": None}, 30), "unknown idle = assume in use")
+        self.assertFalse(x.left_behind({**self.BUSY, "idle_ms": 999 * 60_000}, 0), "0 disables")
+
+    def test_lease_holder(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "device-lease.json")
+            self.assertEqual(x.lease_holder(path, now=100), "", "no file = no lease")
+            with open(path, "w") as fh:
+                json.dump({"node": "gongyung", "purpose": "Play 출시", "expires_at_unix": 200}, fh)
+            self.assertEqual(x.lease_holder(path, now=100), "gongyung/Play 출시")
+            self.assertEqual(x.lease_holder(path, now=300), "", "expired = free")
+            with open(path, "w") as fh:
+                fh.write("{torn")
+            self.assertEqual(x.lease_holder(path, now=100), "unreadable lease file", "fails closed")
+            self.assertEqual(x.lease_holder("", now=100), "", "empty path = not checked")
+
+    def test_collect_respects_a_lease_even_when_forced(self):
+        free = {"awake": True, "focus": "com.example.launcher", "home": "com.example.launcher", "idle_ms": 0}
+        with mock.patch.object(x, "device_state", return_value=free), \
+                mock.patch.object(x, "lease_holder", return_value="gongyung/Play 출시"), \
+                mock.patch.object(x, "_adb") as adb, mock.patch.object(x, "BUSY_POLICY", "force"):
+            with self.assertRaisesRegex(x.XAdbError, "screen lease held"):
+                x.collect("https://x.com/search?q=a", 5)
+            adb.assert_not_called()
+
+    def test_collect_still_skips_a_recently_touched_app(self):
+        with mock.patch.object(x, "device_state", return_value={**self.BUSY, "idle_ms": 5 * 60_000}), \
+                mock.patch.object(x, "lease_holder", return_value=""), \
+                mock.patch.object(x, "_adb") as adb, mock.patch.object(x, "BUSY_POLICY", "skip"), \
+                mock.patch.object(x, "IDLE_MINUTES", 30.0):
+            with self.assertRaisesRegex(x.XAdbError, "device in use"):
+                x.collect("https://x.com/search?q=a", 5)
+            adb.assert_not_called()
+
+    def test_collect_runs_on_a_left_behind_screen_and_hands_it_to_the_launcher(self):
+        leftover = {**self.BUSY, "idle_ms": 80 * 60_000}
+        after = {"awake": True, "focus": "com.android.chrome", "home": "com.example.launcher"}
+        calls = []
+
+        def adb(*args, **kw):
+            calls.append(args)
+            return "12345" if args[:2] == ("forward", "tcp:0") else ""
+
+        # DevTools never answers: the run fails inside its try, so the finally path
+        # (forward removal + giving the screen back) is what this test checks.
+        with mock.patch.object(x, "device_state", side_effect=[leftover, after]), \
+                mock.patch.object(x, "lease_holder", return_value=""), \
+                mock.patch.object(x, "_http_json", side_effect=OSError("refused")), \
+                mock.patch.object(x, "_adb", side_effect=adb), mock.patch.object(x, "BUSY_POLICY", "skip"), \
+                mock.patch.object(x, "IDLE_MINUTES", 30.0), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaisesRegex(x.XAdbError, "DevTools did not answer"):
+                x.collect("https://x.com/search?q=a", 5, sleep=lambda s: None)
+        self.assertIn("left behind", err.getvalue())
+        self.assertIn(("shell", "monkey", "-p", "com.android.chrome", "-c", "android.intent.category.LAUNCHER", "1"), calls)
+        self.assertEqual(calls[-1], ("shell", *x.restore_command("KEYCODE_HOME")), "launcher afterwards")
 
 
 class RestoreKeysTests(unittest.TestCase):

@@ -72,6 +72,8 @@ username, created_at, likes, retweets, replies, quotes, impressions`, plus
 | `X_ADB_SERIAL` | device for `adb -s` | only connected device |
 | `X_ADB_BIN` | adb binary | `adb` |
 | `X_ADB_BUSY_POLICY` | `skip` refuses to run while the phone is in use (screen on, non-launcher app in front); `force` runs anyway | `skip` |
+| `X_ADB_LEASE_FILE` | shared-phone screen lease (ccc-node `device_lease.py`); a live lease held by anyone skips the run, even with `force`; an unreadable file counts as held; empty disables | `~/.ccc-node/device-lease.json` |
+| `X_ADB_IDLE_MINUTES` | with no lease, a non-launcher app in front but no touch/key input for this long is treated as left behind by a tool: the run collects and returns the phone to the launcher (`0` = old rule, app in front means in use) | `30` |
 | `X_ADB_PAGE_TIMEOUT` | seconds to wait for posts to render | `30` |
 | `X_ADB_CHROME_PACKAGE` | Chrome package name | `com.android.chrome` |
 | `X_HOT_QUERY` | X search used for the aggregator's generic `hot` query on the ADB backend | `min_faves:1000 -filter:replies` |
