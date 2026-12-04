@@ -18,7 +18,9 @@ replies, quotes, impressions``) plus ``bookmarks``, ``translated`` and
 
 Environment (all optional):
   X_ADB_BIN           adb binary (default: adb)
-  X_ADB_SERIAL        device serial for ``adb -s`` (default: the only device)
+  X_ADB_SERIAL        device serial for ``adb -s`` (default: the only device; with several
+                      attached, X_ADB_LOCAL_SERIAL if it is one of them)
+  X_ADB_LOCAL_SERIAL  this phone's own adb self-loop (default: 127.0.0.1:5555)
   X_ADB_BUSY_POLICY   skip (default) | force. With ``skip`` the run is refused
                       while someone is using the phone (screen on and an app
                       other than the home launcher in front), because Chrome
@@ -45,6 +47,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 ADB_BIN = os.environ.get("X_ADB_BIN", "adb")
 ADB_SERIAL = os.environ.get("X_ADB_SERIAL", "")
+# The phone's own adb self-loop. A node that also drives another device (a tablet over
+# wireless adb) has several entries in `adb devices`, and a bare `adb shell` then fails
+# with "more than one device/emulator"; with X_ADB_SERIAL unset we pick this one.
+LOCAL_SERIAL = os.environ.get("X_ADB_LOCAL_SERIAL", "127.0.0.1:5555")
 BUSY_POLICY = os.environ.get("X_ADB_BUSY_POLICY", "skip")
 # A shared phone's screen lease (ccc-node scripts/device_lease.py, the device's own
 # ~/.ccc-node/device-lease.json): a live lease held by anyone means "in use" even with
@@ -73,8 +79,43 @@ class XAdbError(RuntimeError):
 
 # --------------------------------------------------------------------------- adb
 
+def parse_adb_devices(text: str) -> List[str]:
+    """Serials in the ``device`` state from ``adb devices`` output."""
+    serials = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device" and line[:1] not in ("*", " "):
+            serials.append(parts[0])
+    return serials
+
+
+_resolved_serial: Optional[str] = None
+
+
+def _serial() -> str:
+    """X_ADB_SERIAL, else "" for zero/one device, else LOCAL_SERIAL when attached."""
+    global _resolved_serial
+    if ADB_SERIAL:
+        return ADB_SERIAL
+    if _resolved_serial is None:
+        try:
+            out = subprocess.run([ADB_BIN, "devices"], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""  # leave it to the real call to report the adb problem
+        serials = parse_adb_devices(out)
+        if len(serials) <= 1:
+            _resolved_serial = ""
+        elif LOCAL_SERIAL in serials:
+            _resolved_serial = LOCAL_SERIAL
+        else:
+            raise XAdbError(f"several adb devices ({', '.join(serials)}) and none is "
+                            f"{LOCAL_SERIAL}; set X_ADB_SERIAL")
+    return _resolved_serial
+
+
 def _adb(*args: str, timeout: float = 20) -> str:
-    cmd = [ADB_BIN] + (["-s", ADB_SERIAL] if ADB_SERIAL else []) + list(args)
+    serial = _serial()
+    cmd = [ADB_BIN] + (["-s", serial] if serial else []) + list(args)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as exc:
