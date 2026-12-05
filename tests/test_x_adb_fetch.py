@@ -297,5 +297,49 @@ class AggregateHotPathTests(unittest.TestCase):
         self.assertEqual(items[0]["extra"].get("impressions"), 100)
 
 
+class SerialResolutionTests(unittest.TestCase):
+    """A bare `adb shell` fails once a second device (e.g. a tablet) is attached."""
+
+    TWO = ("List of devices attached\n100.94.0.9:5555\tdevice product:t model:SM_X\n"
+           "127.0.0.1:5555\tdevice product:p model:SM_S\n\n")
+
+    def resolve(self, devices_out, serial="", local="127.0.0.1:5555"):
+        ran = []
+
+        def run(cmd, **kw):
+            ran.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=devices_out if cmd[1:] == ["devices"] else "ok", stderr="")
+
+        with mock.patch.object(x, "ADB_SERIAL", serial), mock.patch.object(x, "LOCAL_SERIAL", local), \
+                mock.patch.object(x, "_resolved_serial", None), mock.patch.object(x.subprocess, "run", side_effect=run):
+            x._adb("shell", "true")
+            x._adb("shell", "true")
+        return ran
+
+    def test_parse_skips_header_daemon_and_offline_rows(self):
+        text = ("* daemon started successfully\nList of devices attached\n"
+                "a:5555\tdevice\nb:5555\toffline\nc\tunauthorized\n")
+        self.assertEqual(x.parse_adb_devices(text), ["a:5555"])
+
+    def test_single_device_keeps_bare_adb(self):
+        ran = self.resolve("List of devices attached\n127.0.0.1:5555\tdevice\n")
+        self.assertEqual(ran[1], ["adb", "shell", "true"])
+
+    def test_several_devices_pick_local_self_loop_and_resolve_once(self):
+        ran = self.resolve(self.TWO)
+        self.assertEqual([c for c in ran if c[1:] == ["devices"]], [["adb", "devices"]])
+        self.assertEqual(ran[1:], [["adb", "-s", "127.0.0.1:5555", "shell", "true"]] * 2)
+
+    def test_explicit_serial_wins_without_listing(self):
+        ran = self.resolve(self.TWO, serial="100.94.0.9:5555")
+        self.assertEqual(ran, [["adb", "-s", "100.94.0.9:5555", "shell", "true"]] * 2)
+
+    def test_several_devices_without_local_self_loop_name_them(self):
+        with self.assertRaises(x.XAdbError) as cm:
+            self.resolve(self.TWO, local="127.0.0.1:5556")
+        self.assertIn("set X_ADB_SERIAL", str(cm.exception))
+        self.assertIn("100.94.0.9:5555", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
