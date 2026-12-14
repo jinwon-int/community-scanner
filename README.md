@@ -15,6 +15,9 @@ Multi-source community signal aggregator for OpenClaw agents.
 | SearXNG | inline in aggregator | SearXNG JSON API |
 | News Feeds | `news_feeds.py` | RSS + SearXNG |
 | Discord | `discord_fetch.py` | Discord API |
+| GeekNews | `geeknews_fetch.py` | news.hada.io front page (public HTML, ranked by points; no key) |
+| Hugging Face Daily Papers | `hf_papers_fetch.py` | huggingface.co/api/daily_papers (public JSON; no token) |
+| Clien | `clien_fetch.py` | clien.net board list (public HTML; default board `news` = 새로운소식) |
 
 ## Quick Start
 
@@ -47,6 +50,23 @@ python3 x_fetch.py user elonmusk --limit 10
 
 # Paid X API v2 instead
 X_BACKEND=api TWITTER_BEARER_TOKEN="your-token" python3 x_fetch.py search "#AI lang:en"
+```
+
+### GeekNews / Hugging Face Daily Papers / Clien (standalone)
+
+These run on their own and print JSON (`--format text` for a quick look); they
+are not wired into `community_aggregate.py`. On failure they print
+`{"items": [], "error": "..."}` to stdout and exit 2.
+
+```bash
+# GeekNews front page in rank order (points, comments, Korean summary)
+python3 geeknews_fetch.py top --limit 20
+
+# HF Daily Papers from the latest 2 daily batches, sorted by upvotes
+python3 hf_papers_fetch.py daily --limit 20 --batches 2
+
+# Clien 새로운소식: newest 2 list pages, posts from the last 2 KST days, sorted by views
+python3 clien_fetch.py board news --pages 2 --days 2 --limit 20
 ```
 
 ### X/Twitter via ADB (default backend)
