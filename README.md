@@ -14,7 +14,8 @@ Multi-source community signal aggregator for OpenClaw agents.
 | X/Twitter | `x_fetch.py` → `x_adb_fetch.py` | Logged-in Chrome on an Android device via ADB + DevTools (default); X API v2 with `X_BACKEND=api` |
 | SearXNG | inline in aggregator | SearXNG JSON API |
 | News Feeds | `news_feeds.py` | RSS + SearXNG |
-| Discord | `discord_fetch.py` | Discord API |
+| Discord | `discord_fetch.py` | Discord API with a bot token (the server must have invited the bot) |
+| Discord channel in the phone app | `discord_adb_fetch.py` | Discord app logged in on an Android device, read via ADB UI dumps; standalone (not in the aggregator) |
 | GeekNews | `geeknews_fetch.py` | news.hada.io front page (public HTML, ranked by points; no key) |
 | Hugging Face Daily Papers | `hf_papers_fetch.py` | huggingface.co/api/daily_papers (public JSON; no token) |
 | Clien | `clien_fetch.py` | clien.net board list (public HTML; default board `news` = 새로운소식) |
@@ -161,6 +162,38 @@ python3 reddit_fetch.py comments https://www.reddit.com/r/x/comments/1abcdef/tit
 |---|---|---|
 | `X_ADB_*` | device, adb binary, busy policy, page timeout, Chrome package (shared with X) | see X table |
 
+### Discord channel via the phone app
+
+`discord_fetch.py` only works where the server's admins have invited your bot.
+`discord_adb_fetch.py` reads one channel that the phone's logged-in account can
+already open: it opens the channel link in the Discord app, reads the messages from
+UI dumps and scrolls back until `--since`.
+
+```bash
+# link: long-press the channel in the app, then copy link; name: as shown, without '#'
+python3 discord_adb_fetch.py https://discord.com/channels/<server>/<channel> <name> --since 2026-12-17T05:31
+```
+
+Output: `items[]` oldest first with `id, author, bot, created_at, text, reply_to,
+images`, plus `gaps` (neighbouring screens without a common message, so something may
+be missing) and `complete` (`false` when `--limit` or the screen budget cut off older
+messages). `--since` is inclusive because the app shows minutes only; drop the ids you
+already have.
+
+- **Read-only, one channel.** The only input is a vertical scroll: no taps, no
+  typing. Every screen is read only if the channel's title is above the list, so
+  direct messages and other channels are never parsed.
+- **Side effects.** Opening a channel marks it as read for the account. The app is
+  closed before a run (it then opens at the newest messages) and after it.
+- **Same device handling** as the X backend: screen lease, busy skip, wake/sleep and
+  giving the screen back, with the `X_ADB_*` device settings above.
+- **Limits.** The app must be in Korean (times are parsed from its labels; anything
+  else fails with an error rather than reporting nothing new). `id` is a hash, not
+  Discord's message id. Join and boost notices are skipped, images are only counted.
+  About 30 seconds when nothing is new, plus about 4 per screen of older messages.
+- **Account risk.** Discord's terms restrict automated use of user accounts; read
+  rarely, and only with an account you can afford to lose.
+
 ## Configuration
 
 | Env Var | Purpose | Default |
@@ -177,7 +210,7 @@ Python 3.9+ standard library only. No pip installs required.
 ## CI scope
 
 - `.github/workflows/baseline-ci.yml` runs Python compile checks, import smoke checks, CLI `--help` smoke checks, Markdown/relative-link validation, and a conservative secret-pattern scan.
-- CI intentionally does not call Reddit, DC Inside, GitHub, HN, YouTube, SearXNG, X/Twitter, Discord, or RSS endpoints, and never invokes `adb` (the X and Reddit ADB backends are covered by offline parser, protocol, normalization and dispatch tests).
+- CI intentionally does not call Reddit, DC Inside, GitHub, HN, YouTube, SearXNG, X/Twitter, Discord, or RSS endpoints, and never invokes `adb` (the X and Reddit ADB backends are covered by offline parser, protocol, normalization and dispatch tests; the Discord app backend by offline screen-parsing and scrolling tests).
 - Live scanner runs remain manual/scheduled operations and should use explicit credentials/environment outside CI.
 
 ## License
