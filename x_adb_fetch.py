@@ -226,6 +226,39 @@ def device_state() -> Dict[str, Any]:
     )
 
 
+def claim_screen() -> Dict[str, Any]:
+    """The device state to start a run from; raises XAdbError when the screen is not free."""
+    state = device_state()
+    holder = lease_holder()
+    if holder:
+        # Another node reserved the screen (a release step, a device check): never
+        # interrupt it, whatever BUSY_POLICY says.
+        raise XAdbError(f"screen lease held ({holder}) — skipped")
+    if BUSY_POLICY != "force" and is_busy(state):
+        if not left_behind(state):
+            raise XAdbError(f"device in use ({state['focus']} in front) — skipped; set X_ADB_BUSY_POLICY=force to override")
+        # #19: no lease and nobody has touched the phone for IDLE_MINUTES — a tool left
+        # this app in front. Collect, then hand the screen to the launcher as if the
+        # run had started there, so the next busy check reads the phone as free.
+        print(f"x_adb: {state['focus']} in front, no input for {state['idle_ms'] // 60_000} min and no "
+              f"screen lease — treating it as left behind", file=sys.stderr)
+        state = {**state, "focus": state.get("home", "")}
+    return state
+
+
+def give_screen_back(state: Dict[str, Any], package: str, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Undo a run's foreground switch to ``package`` (see restore_keys); never raises for adb trouble."""
+    try:
+        keys = restore_keys(state, device_state(), package)
+        for key in keys:
+            _adb("shell", *restore_command(key))  # give the screen back
+            sleep(1)  # a SLEEP sent right after HOME is dropped on some devices
+        if "KEYCODE_SLEEP" in keys and device_state().get("awake"):
+            _adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
+    except XAdbError:
+        pass
+
+
 # --------------------------------------------------------------------- websocket
 
 class WebSocket:
@@ -440,21 +473,7 @@ def collect(url: str, limit: int, max_scrolls: int = 6,
     before every extraction) and ``scroll_js``; the device handling — busy skip,
     wake, Chrome to front, own tab, cleanup and giving the screen back — is shared.
     """
-    state = device_state()
-    holder = lease_holder()
-    if holder:
-        # Another node reserved the screen (a release step, a device check): never
-        # interrupt it, whatever BUSY_POLICY says.
-        raise XAdbError(f"screen lease held ({holder}) — skipped")
-    if BUSY_POLICY != "force" and is_busy(state):
-        if not left_behind(state):
-            raise XAdbError(f"device in use ({state['focus']} in front) — skipped; set X_ADB_BUSY_POLICY=force to override")
-        # #19: no lease and nobody has touched the phone for IDLE_MINUTES — a tool left
-        # this app in front. Collect, then hand the screen to the launcher as if the
-        # run had started there, so the next busy check reads the phone as free.
-        print(f"x_adb: {state['focus']} in front, no input for {state['idle_ms'] // 60_000} min and no "
-              f"screen lease — treating it as left behind", file=sys.stderr)
-        state = {**state, "focus": state.get("home", "")}
+    state = claim_screen()
     # Android freezes a backgrounded Chrome (its DevTools socket stops answering) and does not
     # render background tabs, so bring Chrome to the front first and keep it there for the run.
     if not state.get("awake"):
@@ -534,15 +553,7 @@ def collect(url: str, limit: int, max_scrolls: int = 6,
             _adb("forward", "--remove", f"tcp:{port}")
         except XAdbError:
             pass
-        try:
-            keys = restore_keys(state, device_state(), CHROME_PACKAGE)
-            for key in keys:
-                _adb("shell", *restore_command(key))  # give the screen back
-                sleep(1)  # a SLEEP sent right after HOME is dropped on some devices
-            if "KEYCODE_SLEEP" in keys and device_state().get("awake"):
-                _adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
-        except XAdbError:
-            pass
+        give_screen_back(state, CHROME_PACKAGE, sleep)
 
 
 # ----------------------------------------------------------------------- cli
