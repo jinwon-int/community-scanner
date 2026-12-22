@@ -101,6 +101,19 @@ class JoinTests(unittest.TestCase):
         rows, joined = d.join_screens(rows_of(screen(message("ann01", "a"))), rows_of(screen(message("ann01", "b"))))
         self.assertEqual((len(rows), joined), (2, False))
 
+    def test_a_nickname_that_loads_late_is_still_the_same_message(self):
+        for late, early in (("ann, 오전 1:00, @bob ~TAG~ 님에게 답장하는 중", "ann, 오전 1:00, @bob 님에게 답장하는 중"),
+                            ("ann ~TAG~, 오전 1:00", "ann, 오전 1:00")):
+            for first, second in ((late, early), (early, late)):
+                rows, joined = d.join_screens(rows_of(screen(message(first, images=1))), rows_of(screen(message(second, images=1))))
+                self.assertEqual((len(rows), joined), (1, True), (first, second))
+
+    def test_another_name_time_or_reply_is_another_message(self):
+        for other in ("bob, 오전 1:00", "ann, 오전 1:01", "ann, 오전 1:00, @bob 님에게 답장하는 중"):
+            for first, second in (("ann, 오전 1:00", other), (other, "ann, 오전 1:00")):
+                rows, joined = d.join_screens(rows_of(screen(message(first, "hi"))), rows_of(screen(message(second, "hi"))))
+                self.assertEqual((len(rows), joined), (2, False), (first, second))
+
     def test_an_empty_side_is_not_a_gap(self):
         self.assertEqual(d.join_screens([], rows_of(screen(message("ann, 오전 1:00", "q"))))[1], True)
 

@@ -135,11 +135,16 @@ def read_rows(messages: ET.Element, now: datetime) -> List[Row]:
 
 # ------------------------------------------------------------------ joining screens
 
+def _same_name(a: str, b: str) -> bool:
+    """A name grows when the server nickname loads after the message: 'Kim' -> 'Kim ~TAG~'."""
+    return a == b or (bool(a and b) and (a.startswith(b) or b.startswith(a)))
+
+
 def _same(a: Row, b: Row) -> bool:
     """One message seen on two screens; each may show only some of its parts."""
-    if a["label"] != b["label"]:
-        return False
-    return bool(a["when"] or not a["parts"] or not b["parts"] or set(a["parts"]) & set(b["parts"]))
+    if a["when"]:
+        return a["when"] == b["when"] and _same_name(a["author"], b["author"]) and _same_name(a["reply_to"], b["reply_to"])
+    return a["label"] == b["label"] and bool(not a["parts"] or not b["parts"] or set(a["parts"]) & set(b["parts"]))
 
 
 def _merge(upper: Row, lower: Row) -> Row:
