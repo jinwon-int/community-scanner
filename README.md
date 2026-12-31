@@ -7,7 +7,7 @@ Multi-source community signal aggregator for OpenClaw agents.
 | Source | Fetch Script | API |
 |---|---|---|
 | Reddit | `reddit_fetch.py` → `reddit_adb_fetch.py` | reddit.com in Chrome on an Android device via ADB + DevTools (only backend) |
-| DC Inside | `dc_fetch.py` | DC Inside web/API |
+| DC Inside | `dc_fetch.py` | DC Inside web (needs `curl` with HTTP/2) |
 | GitHub | `github_fetch.py` | GitHub API |
 | Hacker News | `hn_fetch.py` | HN Firebase API |
 | YouTube | `youtube_fetch.py` | YouTube Data API v3 |
