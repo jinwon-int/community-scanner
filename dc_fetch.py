@@ -2,6 +2,7 @@
 """DC Inside gallery fetcher — read-only CLI for gallery lists, post views, and search.
 
 Uses m.dcinside.com (mobile endpoint) which is accessible from Termux/Android.
+Needs the curl command with HTTP/2 support.
 
 Usage:
   python3 dc_fetch.py gallery openclaw --limit 10
@@ -18,14 +19,12 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import socket
+import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from html.parser import HTMLParser
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 14; SM-G781N) "
@@ -36,11 +35,16 @@ BASE_M = "https://m.dcinside.com"
 BASE_GALL = "https://gall.dcinside.com"
 DEFAULT_TIMEOUT = 20
 DEFAULT_RETRIES = 3
+MAX_REDIRECTS = 5
 RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 
 
 class DCFetchError(RuntimeError):
     pass
+
+
+class _CurlError(RuntimeError):
+    """curl could not complete the request (DNS, TLS, timeout); worth a retry."""
 
 
 # Upper bound for one HTTP response body; larger bodies fail instead of being
@@ -64,40 +68,71 @@ def _clean_line(value) -> str:
     return _CONTROL_CHARS_RE.sub(" ", str(value))
 
 
-def request_text(url: str, timeout: int = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES) -> str:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
-        },
-    )
-    last_error: Optional[Exception] = None
-    for attempt in range(1, retries + 1):
+def _is_dc_url(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and (host == "dcinside.com" or host.endswith(".dcinside.com"))
+
+
+def _curl_get(url: str, timeout: int) -> Tuple[int, str, str, bytes]:
+    """One GET over HTTP/2 -> (status, cf-mitigated header, redirect target, body).
+
+    curl because urllib only speaks HTTP/1.1, which DC Inside answers with a
+    Cloudflare challenge page (403) since 2026-12-30. Redirects are not followed
+    here so request_text can keep them on dcinside.com.
+    """
+    cmd = [
+        "curl", "-q", "-sS", "-g", "--http2", "--proto", "=https", "--max-time", str(timeout),
+        "-A", USER_AGENT,
+        "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "-H", "Accept-Language: ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        "-w", "%{stderr}\\n%{http_code}\\t%header{cf-mitigated}\\t%{redirect_url}",
+        "--url", url,
+    ]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError as exc:
+        raise DCFetchError("curl is not installed (DC Inside needs HTTP/2)") from exc
+    with proc:
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return _read_capped(resp).decode("utf-8", "replace")
-        except urllib.error.HTTPError as exc:
-            detail = exc.reason
-            try:
-                body = exc.read().decode("utf-8", "replace")
-                if body:
-                    detail = f"{detail}: {body[:220]}"
-            except Exception:
-                pass
-            last_error = DCFetchError(f"HTTP {exc.code} for {url} ({detail})")
-            if exc.code not in RETRYABLE_HTTP_CODES or attempt >= retries:
-                raise last_error from exc
-        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
-            reason = getattr(exc, "reason", exc)
-            last_error = DCFetchError(f"Network error for {url}: {reason}")
+            body = _read_capped(proc.stdout)
+        except DCFetchError:
+            proc.kill()
+            raise
+        err = proc.stderr.read().decode("utf-8", "replace")
+    message, _, trailer = err.rpartition("\n")
+    if proc.returncode != 0:
+        raise _CurlError(" ".join(message.split()) or f"curl exit {proc.returncode}")
+    status, mitigated, location = trailer.split("\t", 2)
+    return int(status), mitigated.strip(), location.strip(), body
+
+
+def request_text(url: str, timeout: int = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES) -> str:
+    if not _is_dc_url(url):
+        raise DCFetchError(f"Not a DC Inside URL: {url}")
+    target, redirects, attempt = url, 0, 1
+    while True:
+        try:
+            status, mitigated, location, body = _curl_get(target, timeout)
+        except _CurlError as exc:
             if attempt >= retries:
-                raise last_error from exc
+                raise DCFetchError(f"Network error for {target}: {exc}") from exc
+        else:
+            if location:
+                redirects += 1
+                if redirects > MAX_REDIRECTS or not _is_dc_url(location):
+                    raise DCFetchError(f"Refused redirect from {target} to {location}")
+                target = location
+                continue
+            if 200 <= status < 300:
+                return body.decode("utf-8", "replace")
+            if mitigated == "challenge":
+                # Not retried: the site is asking for a browser, not reporting a fault.
+                raise DCFetchError(f"DC 봇 확인에 막힘 (HTTP {status}) for {target}")
+            if status not in RETRYABLE_HTTP_CODES or attempt >= retries:
+                raise DCFetchError(f"HTTP {status} for {target}")
         time.sleep(min(0.8 * (2 ** (attempt - 1)), 3.0))
-    if last_error:
-        raise last_error
-    raise DCFetchError(f"Failed to fetch {url}")
+        attempt += 1
 
 
 # ---------------------------------------------------------------------------
