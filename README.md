@@ -68,6 +68,9 @@ python3 hf_papers_fetch.py daily --limit 20 --batches 2
 
 # Clien 새로운소식: newest 2 list pages, posts from the last 2 KST days, sorted by views
 python3 clien_fetch.py board news --pages 2 --days 2 --limit 20
+
+# Clien 모두의공원: the site's own 공감순 (most liked) list
+python3 clien_fetch.py board park --sort likes --pages 1 --days 2 --limit 20
 ```
 
 ### X/Twitter via ADB (default backend)

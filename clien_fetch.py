@@ -3,9 +3,11 @@
 
 Reads the newest pages of one board (default `news` = 새로운소식), keeps the
 posts from the last N KST days and sorts them by views, so "popular recently"
-is comparable to the other collectors.
+is comparable to the other collectors. `--sort likes` reads the site's own
+공감순 list instead, for boards too busy for the newest pages (`park` = 모두의공원).
 
     python3 clien_fetch.py board news --pages 2 --days 2 --limit 20
+    python3 clien_fetch.py board park --sort likes --pages 1 --days 2 --limit 20
 """
 from __future__ import annotations
 
@@ -30,6 +32,8 @@ DEFAULT_TIMEOUT = 20
 # Upper bound for one HTTP response body (same rule as the other fetchers, #10 F5).
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_PAGES = 5
+# --sort value -> the site's list order (T31 = 등록일순, T33 = 공감순)
+SORT_ORDERS = {"views": "T31", "likes": "T33"}
 KST = timezone(timedelta(hours=9))
 
 _BOARD_RE = re.compile(r"^[a-z][a-z0-9_]{1,30}$")
@@ -38,7 +42,7 @@ _TITLE_RE = re.compile(r'data-role="list-title-text"[^>]*title="([^"]*)"')
 _COMMENTS_RE = re.compile(r"data-comment-count=\"?(\d+)")
 _TIME_RE = re.compile(r'class="list_time">\s*<span>\s*([^<]+?)\s*</span>')
 _HIT_RE = re.compile(r'class="list_hit">\s*<span>\s*([^<]+?)\s*</span>')
-_SYMPH_RE = re.compile(r'class="list_symph[^"]*">\s*<span>\s*(\d+)\s*</span>')
+_SYMPH_RE = re.compile(r'class="list_symph[^"]*"[^>]*>\s*<span>\s*(\d+)\s*</span>')
 _NICK_RE = re.compile(r'class="nickname">\s*([^<]*?)\s*</span>|class="nickimg"><img[^>]*alt="([^"]*)"')
 _HHMM_RE = re.compile(r"^\d{1,2}:\d{2}$")
 _YMD_RE = re.compile(r"^(\d{2}|\d{4})-(\d{2})-(\d{2})$")
@@ -137,13 +141,16 @@ def parse_board(page: str, board: str, today: date) -> List[Dict[str, Any]]:
     return items
 
 
-def fetch_board(board: str, pages: int, days: int, limit: int, now: Optional[datetime] = None) -> Dict[str, Any]:
+def fetch_board(board: str, pages: int, days: int, limit: int, now: Optional[datetime] = None,
+                sort: str = "views") -> Dict[str, Any]:
     board = validate_board(board)
+    if sort not in SORT_ORDERS:
+        raise ClienFetchError(f"invalid sort: {sort!r}")
     today = (now or datetime.now(KST)).astimezone(KST).date()
     cutoff = today - timedelta(days=max(1, days) - 1)
     seen, items = set(), []
     for po in range(min(max(1, pages), MAX_PAGES)):
-        query = urllib.parse.urlencode({"od": "T31", "po": po})
+        query = urllib.parse.urlencode({"od": SORT_ORDERS[sort], "po": po})
         for it in parse_board(request_text(f"{BASE_URL}/service/board/{board}?{query}"), board, today):
             if it["id"] not in seen:
                 seen.add(it["id"])
@@ -151,14 +158,14 @@ def fetch_board(board: str, pages: int, days: int, limit: int, now: Optional[dat
     if not items:
         raise ClienFetchError(f"no posts parsed from board {board!r} (layout change?)")
     recent = [i for i in items if i["date"] and date.fromisoformat(i["date"]) >= cutoff]
-    recent.sort(key=lambda i: (-i["views"], -i["comments"]))
-    return {"source": "clien", "board": board, "items": recent[:max(1, limit)]}
+    recent.sort(key=lambda i: (-i[sort], -i["views"], -i["comments"]))
+    return {"source": "clien", "board": board, "sort": sort, "items": recent[:max(1, limit)]}
 
 
 def emit_text(payload: Dict[str, Any]) -> str:
     lines = []
     for it in payload.get("items", []):
-        lines.append(_clean_line(f"[{it['views']}v {it['comments']}c {it['date']}] {it['title']}"))
+        lines.append(_clean_line(f"[{it['views']}v {it['likes']}l {it['comments']}c {it['date']}] {it['title']}"))
         lines.append(_clean_line(f"    {it['url']}"))
     return "\n".join(lines)
 
@@ -166,10 +173,12 @@ def emit_text(payload: Dict[str, Any]) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Fetch a Clien board (default: 새로운소식).")
     sub = parser.add_subparsers(dest="command", required=True)
-    b = sub.add_parser("board", help="Recent posts of one board sorted by views")
+    b = sub.add_parser("board", help="Recent posts of one board sorted by views or likes")
     b.add_argument("board", nargs="?", default="news")
-    b.add_argument("--pages", type=int, default=2, help=f"Newest list pages to read (max {MAX_PAGES})")
+    b.add_argument("--pages", type=int, default=2, help=f"List pages to read (max {MAX_PAGES})")
     b.add_argument("--days", type=int, default=2, help="Keep posts from the last N KST days")
+    b.add_argument("--sort", choices=sorted(SORT_ORDERS), default="views",
+                   help="views: newest pages ranked by views; likes: the site's 공감순 list")
     b.add_argument("--limit", type=int, default=20)
     b.add_argument("--format", choices=("json", "text"), default="json")
     return parser
@@ -178,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_parser().parse_args()
     try:
-        payload = fetch_board(args.board, args.pages, args.days, args.limit)
+        payload = fetch_board(args.board, args.pages, args.days, args.limit, sort=args.sort)
     except ClienFetchError as exc:
         print(json.dumps({"source": "clien", "items": [], "error": str(exc)}, ensure_ascii=False))
         print(f"ERROR: {exc}", file=sys.stderr)
