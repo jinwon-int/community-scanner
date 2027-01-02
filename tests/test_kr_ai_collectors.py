@@ -82,7 +82,7 @@ class HFPapersTests(unittest.TestCase):
 
 
 def _clien_row(post_id, title, when, hits, comments=0, symph=None, board="news", nick="tester1"):
-    symph_html = f'<div class="list_symph view_symph"><span>{symph}</span></div>' if symph else ""
+    symph_html = f'<div class="list_symph" data-role="list-like-count"><span>{symph}</span></div>' if symph else ""
     return (f'<a href="/service/board/{board}/{post_id}?od=T31&amp;po=0" class="list_item symph_row" '
             f'data-role="list-row" data-author-id=x data-board-sn={post_id} data-comment-count={comments}>'
             f'<div class="list_title"><div class="list_subject" data-role="cut-string">{symph_html}'
@@ -129,6 +129,23 @@ class ClienTests(unittest.TestCase):
             out = clien_fetch.fetch_board("news", pages=2, days=2, limit=10, now=now)
         self.assertEqual(req.call_count, 2)
         self.assertEqual([i["id"] for i in out["items"]], ["22", "23", "21"])
+
+    def test_likes_sort_reads_the_likes_list(self):
+        page = (_clien_row(31, "few likes", "11:00", "9 k", symph=4, board="park")
+                + _clien_row(32, "many likes", "26-01-09", "100", symph=30, board="park")
+                + _clien_row(33, "old", "26-01-07", "50 k", symph=99, board="park"))
+        now = datetime(2026, 1, 10, 3, 0, tzinfo=timezone.utc)
+        for sort, order, want in (("likes", "od=T33", ["32", "31"]), ("views", "od=T31", ["31", "32"])):
+            with mock.patch.object(clien_fetch, "request_text", return_value=page) as req:
+                out = clien_fetch.fetch_board("park", pages=1, days=2, limit=10, now=now, sort=sort)
+            self.assertIn(order, req.call_args.args[0])
+            self.assertEqual([i["id"] for i in out["items"]], want)
+
+    def test_invalid_sort_rejected_before_network(self):
+        with mock.patch.object(clien_fetch, "request_text") as req:
+            with self.assertRaises(clien_fetch.ClienFetchError):
+                clien_fetch.fetch_board("park", 1, 1, 1, sort="date")
+        req.assert_not_called()
 
     def test_invalid_board_rejected_before_network(self):
         with mock.patch.object(clien_fetch, "request_text") as req:
